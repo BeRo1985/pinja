@@ -1240,7 +1240,6 @@ type TPinjaInt8={$if declared(Int8)}Int8{$else}ShortInt{$ifend};
             TTemplate=class
              private
               fRoot:TNodeStatementBlock;
-              fOptions:TOptions;
              public
               constructor Create(const aSource:TPinjaRawByteString;const aOptions:TOptions);
               destructor Destroy; override;
@@ -7474,6 +7473,18 @@ begin
  SourceLength:=Length(aSource); 
  StartPosition:=0;
 
+ // Drop one final line ending from the template source when requested.
+ if (not (TPinja.TOption.KeepTrailingNewline in aOptions)) and (SourceLength>0) then begin
+  if aSource[SourceLength]=#10 then begin
+   dec(SourceLength);
+   if (SourceLength>0) and (aSource[SourceLength]=#13) then begin
+    dec(SourceLength);
+   end;
+  end else if aSource[SourceLength]=#13 then begin
+   dec(SourceLength);
+  end;
+ end;
+
  while Position<=SourceLength do begin
   // {{ expr }} 
   if (Position<SourceLength) and (aSource[Position]='{') and (aSource[Position+1]='{') then begin
@@ -8112,7 +8123,6 @@ constructor TPinja.TTemplate.Create(const aSource:TPinjaRawByteString;const aOpt
 var Parts:TPinjaObjectList;
 begin
  inherited Create;
- fOptions:=aOptions;
  Parts:=TPinjaObjectList.Create(false);
  try
   ExtractParts(aSource,aOptions,Parts);
@@ -8130,20 +8140,9 @@ begin
 end;
 
 procedure TPinja.TTemplate.Render(const aContext:TContext;const aOutput:TRawByteStringOutput);
-var StringValue:TPinjaRawByteString;
 begin
  if assigned(fRoot) then begin
   fRoot.Render(aContext,aOutput);
- end;
- if not (TPinja.TOption.KeepTrailingNewline in fOptions) then begin
-  StringValue:=aOutput.AsString;
-  if (Length(StringValue)>=2) and (StringValue[Length(StringValue)-1]=#13) and (StringValue[Length(StringValue)]=#10) then begin
-   Delete(StringValue,Length(StringValue)-1,2);
-  end else if (Length(StringValue)>=1) and (StringValue[Length(StringValue)]=#10) then begin
-   Delete(StringValue,Length(StringValue),1);
-  end;
-  aOutput.Clear;
-  aOutput.AddString(StringValue);
  end;
 end;
 
