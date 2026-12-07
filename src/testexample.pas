@@ -193,6 +193,93 @@ begin
   WriteLn;
 end;
 
+procedure TestJinjaSemantics;
+const
+  Expected = 'bpm=120;mode=fast;[bpm]TFNSYO';
+var
+  Template: TPinja.TTemplate;
+  Context: TPinja.TContext;
+  Args: TPinja.TValue;
+  Output: string;
+begin
+  WriteLn('Test 6: Literals and Mapping Loops');
+  WriteLn('==================================');
+
+  // true, false and none are literals in both spellings, a single loop variable iterates the keys of a mapping
+  Template := TPinja.TTemplate.Create(
+    '{% set ns = namespace(flag=true, other=None) %}' +
+    '{% for k in args %}{{ k }}={{ args[k] }};{% endfor %}' +
+    '{% for k in args if k != ''mode'' %}[{{ k }}]{% endfor %}' +
+    '{% if true %}T{% endif %}{% if not false %}F{% endif %}{% if none is none %}N{% endif %}' +
+    '{% if ns.flag %}S{% endif %}{% if True and not False %}Y{% endif %}{% if ns.other is none %}O{% endif %}',
+    []
+  );
+  try
+    Context := TPinja.TContext.Create;
+    try
+      Args := TPinja.TValue.NewObject;
+      Args.ObjSet('bpm', TPinja.TValue.From('120'));
+      Args.ObjSet('mode', TPinja.TValue.From('fast'));
+      Context.SetVariable('args', Args);
+
+      Output := Template.RenderToString(Context);
+      WriteLn('Output: ', Output);
+      if Output <> Expected then
+        raise Exception.Create('Expected ' + Expected);
+    finally
+      Context.Free;
+    end;
+  finally
+    Template.Free;
+  end;
+  WriteLn;
+end;
+
+procedure TestToJSON;
+const
+  Umlaut = #$C3#$A4;
+  Expected = '{"z": "' + Umlaut + '", "a": [1, {}]}|{"a":[1,{}],"z":"' + Umlaut + '"}|2Y|' +
+             '{'#10' "z": "' + Umlaut + '",'#10' "a": ['#10'  1,'#10'  {}'#10' ]'#10'}|{"z": "'#92'u00e4", "a": [1, {}]}';
+var
+  Template: TPinja.TTemplate;
+  Context: TPinja.TContext;
+  Data, Items: TPinja.TValue;
+  Output: RawByteString;
+begin
+  WriteLn('Test 7: tojson and Tuples');
+  WriteLn('=========================');
+
+  // tojson writes like json.dumps with ensure_ascii=False as in transformers, tuples are lists
+  Template := TPinja.TTemplate.Create(
+    '{{ data|tojson }}|{{ data|tojson(sort_keys=true, separators=(",", ":")) }}|' +
+    '{{ ("a", "b")|length }}{% if ''b'' in (''a'', ''b'') %}Y{% endif %}|' +
+    '{{ data|tojson(indent=1) }}|{{ data|tojson(ensure_ascii=true) }}',
+    []
+  );
+  try
+    Context := TPinja.TContext.Create;
+    try
+      Items := TPinja.TValue.NewArray;
+      Items.Append(TPinja.TValue.From(1));
+      Items.Append(TPinja.TValue.NewObject);
+      Data := TPinja.TValue.NewObject;
+      Data.ObjSet('z', TPinja.TValue.From(RawByteString(Umlaut)));
+      Data.ObjSet('a', Items);
+      Context.SetVariable('data', Data);
+
+      Output := Template.RenderToString(Context);
+      WriteLn('Output: ', Output);
+      if Output <> Expected then
+        raise Exception.Create('Expected ' + Expected);
+    finally
+      Context.Free;
+    end;
+  finally
+    Template.Free;
+  end;
+  WriteLn;
+end;
+
 begin
   WriteLn('Pinja Template Engine Test Examples');
   WriteLn('====================================');
@@ -204,6 +291,8 @@ begin
     TestConditional;
     TestFilters;
     TestObject;
+    TestJinjaSemantics;
+    TestToJSON;
     
     WriteLn('All tests completed successfully!');
   except

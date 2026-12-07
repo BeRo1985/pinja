@@ -1381,6 +1381,182 @@ begin
  result:=result+'"';
 end;
 
+// Escapes a string as Python's json.dumps does: UTF-8 stays as it is unless aEnsureASCII asks for \u escapes
+function EscapePythonJSONString(const aSourceString:TPinjaRawByteString;const aEnsureASCII:Boolean):TPinjaRawByteString;
+const HexChars:array[0..15] of AnsiChar=('0','1','2','3','4','5','6','7','8','9','a','b','c','d','e','f');
+var StringIndex,Following,Index:TPinjaInt32;
+    ByteValue:TPinjaUInt8;
+    CodePoint:TPinjaUInt32;
+ function Escape(const aValue:TPinjaUInt32):TPinjaRawByteString;
+ begin
+  result:='\u';
+  result:=result+HexChars[(aValue shr 12) and $0f]+HexChars[(aValue shr 8) and $0f]+HexChars[(aValue shr 4) and $0f]+HexChars[aValue and $0f];
+ end;
+begin
+ result:='"';
+ StringIndex:=1;
+ while StringIndex<=Length(aSourceString) do begin
+  ByteValue:=TPinjaUInt8(aSourceString[StringIndex]);
+  inc(StringIndex);
+  case ByteValue of
+   34:begin
+    result:=result+'\"';
+   end;
+   92:begin
+    result:=result+'\\';
+   end;
+   8:begin
+    result:=result+'\b';
+   end;
+   9:begin
+    result:=result+'\t';
+   end;
+   10:begin
+    result:=result+'\n';
+   end;
+   12:begin
+    result:=result+'\f';
+   end;
+   13:begin
+    result:=result+'\r';
+   end;
+   0..7,11,14..31:begin
+    result:=result+Escape(ByteValue);
+   end;
+   127..255:begin
+    if not aEnsureASCII then begin
+     result:=result+AnsiChar(ByteValue);
+    end else if ByteValue=127 then begin
+     result:=result+Escape(ByteValue);
+    end else begin
+     // Decode one UTF-8 sequence, code points above the BMP become a surrogate pair
+     if (ByteValue and $e0)=$c0 then begin
+      Following:=1;
+      CodePoint:=ByteValue and $1f;
+     end else if (ByteValue and $f0)=$e0 then begin
+      Following:=2;
+      CodePoint:=ByteValue and $0f;
+     end else if (ByteValue and $f8)=$f0 then begin
+      Following:=3;
+      CodePoint:=ByteValue and $07;
+     end else begin
+      Following:=0;
+      CodePoint:=ByteValue;
+     end;
+     for Index:=1 to Following do begin
+      if (StringIndex<=Length(aSourceString)) and ((TPinjaUInt8(aSourceString[StringIndex]) and $c0)=$80) then begin
+       CodePoint:=(CodePoint shl 6) or (TPinjaUInt8(aSourceString[StringIndex]) and $3f);
+       inc(StringIndex);
+      end;
+     end;
+     if CodePoint>$ffff then begin
+      dec(CodePoint,$10000);
+      result:=result+Escape($d800 or (CodePoint shr 10))+Escape($dc00 or (CodePoint and $3ff));
+     end else begin
+      result:=result+Escape(CodePoint);
+     end;
+    end;
+   end;
+   else begin
+    result:=result+AnsiChar(ByteValue);
+   end;
+  end;
+ end;
+ result:=result+'"';
+end;
+
+// Serializes a value as Python's json.dumps does, for the tojson filter of transformers. aIndented selects the layout
+// with line breaks and aIndent per level, numbers keep the form of ToJSON.
+function PythonJSONString(const aValue:TPinja.TValue;const aIndented:Boolean;const aIndent,aItemSeparator,aKeySeparator:TPinjaRawByteString;
+                          const aSortKeys,aEnsureASCII:Boolean;const aLevel:TPinjaInt32):TPinjaRawByteString;
+var Index,Other,Swap,Count:TPinjaInt32;
+    Order:array of TPinjaInt32;
+    Separator:TPinjaRawByteString;
+    JSONItem:TPasJSONItem;
+ function NewLine(const aDepth:TPinjaInt32):TPinjaRawByteString;
+ var Depth:TPinjaInt32;
+ begin
+  result:=#10;
+  for Depth:=1 to aDepth do begin
+   result:=result+aIndent;
+  end;
+ end;
+begin
+ case aValue.Kind of
+  TPinja.TValueKind.vkArray,TPinja.TValueKind.vkObject:begin
+   Count:=aValue.Count;
+   if Count=0 then begin
+    if aValue.Kind=TPinja.TValueKind.vkArray then begin
+     result:='[]';
+    end else begin
+     result:='{}';
+    end;
+    exit;
+   end;
+
+   // Element order, for objects sorted by key on request
+   Order:=nil;
+   SetLength(Order,Count);
+   for Index:=0 to Count-1 do begin
+    Order[Index]:=Index;
+   end;
+   if aSortKeys and (aValue.Kind=TPinja.TValueKind.vkObject) then begin
+    for Index:=1 to Count-1 do begin
+     Other:=Index;
+     while (Other>0) and (aValue.NameAt(Order[Other-1])>aValue.NameAt(Order[Other])) do begin
+      Swap:=Order[Other-1];
+      Order[Other-1]:=Order[Other];
+      Order[Other]:=Swap;
+      dec(Other);
+     end;
+    end;
+   end;
+
+   if aValue.Kind=TPinja.TValueKind.vkArray then begin
+    result:='[';
+   end else begin
+    result:='{';
+   end;
+   Separator:=aItemSeparator;
+   if aIndented then begin
+    Separator:=Separator+NewLine(aLevel+1);
+    result:=result+NewLine(aLevel+1);
+   end;
+   for Index:=0 to Count-1 do begin
+    if Index>0 then begin
+     result:=result+Separator;
+    end;
+    if aValue.Kind=TPinja.TValueKind.vkObject then begin
+     result:=result+EscapePythonJSONString(aValue.NameAt(Order[Index]),aEnsureASCII)+aKeySeparator;
+    end;
+    result:=result+PythonJSONString(aValue.ValueAt(Order[Index]),aIndented,aIndent,aItemSeparator,aKeySeparator,aSortKeys,aEnsureASCII,aLevel+1);
+   end;
+   if aIndented then begin
+    result:=result+NewLine(aLevel);
+   end;
+   if aValue.Kind=TPinja.TValueKind.vkArray then begin
+    result:=result+']';
+   end else begin
+    result:=result+'}';
+   end;
+  end;
+  TPinja.TValueKind.vkString:begin
+   result:=EscapePythonJSONString(aValue.AsString,aEnsureASCII);
+  end;
+  TPinja.TValueKind.vkCallerObject:begin
+   result:='"<callable>"';
+  end;
+  else begin
+   JSONItem:=aValue.ToJSON;
+   try
+    result:=TPasJSON.Stringify(JSONItem);
+   finally
+    JSONItem.Free;
+   end;
+  end;
+ end;
+end;
+
 function HTMLEscape(const aString:TPinjaRawByteString):TPinjaRawByteString;
 var CharIndex:TPinjaInt32;
     CurrentChar:AnsiChar;
@@ -4109,20 +4285,58 @@ end;
 
 function C_tojson(const aSelf:TPinja.TValue;const aPos:array of TPinja.TValue;var aKw:TPinja.TValue;const aContext:TPinja.TContext):TPinja.TValue;
 var ValuePtr:TPinja.PValue;
-    JSONItem:TPasJSONItem;
+    Option:TPinja.TValue;
+    Indent,ItemSeparator,KeySeparator:TPinjaRawByteString;
+    Indented,SortKeys,EnsureASCII:Boolean;
 begin
  if length(aPos)>0 then begin
   ValuePtr:=@aPos[0];
  end else begin
   ValuePtr:=@aSelf;
  end;
- 
- JSONItem:=ValuePtr^.ToJSON;
- try
-  result:=TPinja.TValue.From(TPasJSON.Stringify(JSONItem));
- finally
-  JSONItem.Free;
+
+ // The keyword arguments of the tojson filter of transformers, which calls json.dumps with ensure_ascii=False
+ Indented:=false;
+ Indent:='';
+ SortKeys:=false;
+ EnsureASCII:=false;
+ if aKw.Kind=TPinja.TValueKind.vkObject then begin
+  if aKw.ObjTryGet('indent',Option) then begin
+   case Option.Kind of
+    TPinja.TValueKind.vkInt,TPinja.TValueKind.vkFloat:begin
+     Indented:=true;
+     Indent:=TPinjaRawByteString(StringOfChar(' ',TPinjaInt32(Max(0,Option.AsInt64))));
+    end;
+    TPinja.TValueKind.vkString:begin
+     Indented:=true;
+     Indent:=Option.AsString;
+    end;
+    else begin
+    end;
+   end;
+  end;
+  if aKw.ObjTryGet('sort_keys',Option) then begin
+   SortKeys:=Option.IsTruthy;
+  end;
+  if aKw.ObjTryGet('ensure_ascii',Option) then begin
+   EnsureASCII:=Option.IsTruthy;
+  end;
  end;
+
+ // Python's default separators, without the trailing space of the item separator when indenting
+ if Indented then begin
+  ItemSeparator:=',';
+ end else begin
+  ItemSeparator:=', ';
+ end;
+ KeySeparator:=': ';
+ if (aKw.Kind=TPinja.TValueKind.vkObject) and aKw.ObjTryGet('separators',Option) and
+    (Option.Kind=TPinja.TValueKind.vkArray) and (Option.Count=2) then begin
+  ItemSeparator:=Option.ValueAt(0).AsString;
+  KeySeparator:=Option.ValueAt(1).AsString;
+ end;
+
+ result:=TPinja.TValue.From(PythonJSONString(ValuePtr^,Indented,Indent,ItemSeparator,KeySeparator,SortKeys,EnsureASCII,0));
 end;
 
 function C_equalto(const aSelf:TPinja.TValue;const aPos:array of TPinja.TValue;var aKw:TPinja.TValue;const aContext:TPinja.TContext):TPinja.TValue;
@@ -6486,7 +6700,12 @@ begin
   ArrayObjectSrc:=SourceValue.fArrayObject.GetArrayObject;
   Count:=ArrayObjectSrc.fCount;
   for Index:=0 to Count-1 do begin
-   ValueValue:=ArrayObjectSrc.fValues[Index];
+   // A single loop variable iterates the keys of a mapping, as in Jinja
+   if length(fKeyName)<>0 then begin
+    ValueValue:=ArrayObjectSrc.fValues[Index];
+   end else begin
+    ValueValue:=TValue.From(ArrayObjectSrc.fKeys[Index]);
+   end;
    PassesFilter:=EvaluateCondition(ArrayObjectSrc.fKeys[Index],ValueValue);
    if PassesFilter then begin
     SelectedCount:=Length(SelectedIndices);
@@ -6519,8 +6738,10 @@ begin
    end else begin
     if fKeyName<>'' then begin
      aContext.SetVariable(fKeyName,TValue.From(ArrayObjectSrc.fKeys[Index]));
+     ValueValue:=ArrayObjectSrc.fValues[Index];
+    end else begin
+     ValueValue:=TValue.From(ArrayObjectSrc.fKeys[Index]);
     end;
-    ValueValue:=ArrayObjectSrc.fValues[Index];
     aContext.SetVariable(fValueName,ValueValue);
    end;
 
@@ -6912,6 +7133,7 @@ function TPinja.TParser.ParsePrimary:TNodeExpression;
 var name:TPinjaRawByteString;
     args:TNodeExpressionArgumentList;
     keyE,valE:TNodeExpression;
+    tupleE:TNodeExpressionArrayLit;
 begin
  case fLexer.Kind of
   TLexer.TTokenKind.tkIdent:begin
@@ -6920,6 +7142,13 @@ begin
    if fLexer.Kind=TLexer.TTokenKind.tkLParen then begin
     args:=ParseArgs;
     result:=TNodeExpressionCallName.Create(nil,name,args);
+   end else if (name='true') or (name='True') then begin
+    // Jinja literals in both spellings, not variables
+    result:=TNodeExpressionValue.Create(TValue.From(true));
+   end else if (name='false') or (name='False') then begin
+    result:=TNodeExpressionValue.Create(TValue.From(false));
+   end else if (name='none') or (name='None') then begin
+    result:=TNodeExpressionValue.Create(TValue.Null);
    end else begin
     result:=TNodeExpressionVariable.Create(name);
    end;
@@ -6941,7 +7170,26 @@ begin
   end;
   TLexer.TTokenKind.tkLParen:begin
    fLexer.Next;
+   if fLexer.Kind=TLexer.TTokenKind.tkRParen then begin
+    // empty tuple, as a list
+    fLexer.Next;
+    result:=TNodeExpressionArrayLit.Create;
+    exit;
+   end;
    result:=ParseExpression;
+   if fLexer.Kind=TLexer.TTokenKind.tkComma then begin
+    // tuple, as a list, with an optional trailing comma
+    tupleE:=TNodeExpressionArrayLit.Create;
+    tupleE.Add(result);
+    result:=tupleE;
+    while fLexer.Kind=TLexer.TTokenKind.tkComma do begin
+     fLexer.Next;
+     if fLexer.Kind=TLexer.TTokenKind.tkRParen then begin
+      break;
+     end;
+     tupleE.Add(ParseExpression);
+    end;
+   end;
    if fLexer.Kind=TLexer.TTokenKind.tkRParen then begin
     fLexer.Next;
    end;
