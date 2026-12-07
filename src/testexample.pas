@@ -9,7 +9,8 @@ uses
   Classes,
   PasDblStrUtils in '..\externals\pasdblstrutils\src\PasDblStrUtils.pas',
   PasJSON in '..\externals\pasjson\src\PasJSON.pas',
-  Pinja;
+  Pinja,
+  PinjaChatTemplate;
 
 procedure TestBasicTemplate;
 var
@@ -280,6 +281,39 @@ begin
   WriteLn;
 end;
 
+procedure TestSystemPolyfill;
+const
+  Expected = 'user=S'#13#10'U;assistant=A;';
+var
+  Template: TPinjaChatTemplate;
+  Inputs: TPinjaChatTemplateInputs;
+  Output: RawByteString;
+begin
+  WriteLn('Test 8: System Message Polyfill');
+  WriteLn('===============================');
+
+  // A template without a system role gets the system message merged into the first user message
+  Template := TPinjaChatTemplate.Create(
+    '{% for message in messages %}{% if message.role != ''system'' %}{{ message.role }}={{ message.content }};{% endif %}{% endfor %}'
+  );
+  try
+    Inputs := TPinjaChatTemplateInputs.Create;
+    try
+      Inputs.Messages := TPasJSON.Parse('[{"role":"system","content":"S"},{"role":"user","content":"U"},' +
+                                        '{"role":"assistant","content":"A"}]');
+      Output := Template.Apply(Inputs);
+      WriteLn('Output: ', Output);
+      if Output <> Expected then
+        raise Exception.Create('Expected ' + Expected);
+    finally
+      Inputs.Free;
+    end;
+  finally
+    Template.Free;
+  end;
+  WriteLn;
+end;
+
 begin
   WriteLn('Pinja Template Engine Test Examples');
   WriteLn('====================================');
@@ -293,6 +327,7 @@ begin
     TestObject;
     TestJinjaSemantics;
     TestToJSON;
+    TestSystemPolyfill;
     
     WriteLn('All tests completed successfully!');
   except

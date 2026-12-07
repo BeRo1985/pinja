@@ -1095,6 +1095,9 @@ begin
   exit;
  end;
 
+ // Invalid messages and system messages merged into the next user message leave no message of their own
+ result:=nil;
+
  ProcessedMessage:=TPasJSONItemObject.Create;
  try
   // Copy basic message structure
